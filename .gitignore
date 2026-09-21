@@ -9,6 +9,7 @@ dist/
 data/
 .forensic-data/
 .audit-key
+.sentinel-auth-token
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

@@ -36,7 +36,6 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser = commands.add_parser("serve", help="start the local browser workstation")
     serve_parser.add_argument("--host", default="127.0.0.1", help="bind address (loopback by default)")
     serve_parser.add_argument("--port", type=int, default=8000)
-    serve_parser.add_argument("--api-token", default=None, help="explicit bearer token; otherwise a high-entropy token is generated")
     serve_parser.add_argument("--max-upload-bytes", type=int, default=8 * 1024**4)
     serve_parser.add_argument("--max-connections", type=int, default=32)
     serve_parser.add_argument(
@@ -110,12 +109,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.host,
                 args.port,
                 args.data_dir,
-                auth_token=args.api_token,
+                auth_token=None,
                 max_upload_bytes=args.max_upload_bytes,
                 max_connections=args.max_connections,
                 allow_insecure_network=args.allow_insecure_network,
             )
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
         return 0

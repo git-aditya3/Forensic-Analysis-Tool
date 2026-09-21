@@ -12,17 +12,62 @@ import hmac
 import os
 import secrets
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Optional
 
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
+AUTH_TOKEN_FILENAME = ".sentinel-auth-token"
+_MIN_TOKEN_LENGTH = 32
+_MAX_TOKEN_LENGTH = 512
 
 
 def new_token(byte_length: int = 32) -> str:
     """Return a high-entropy URL-safe token suitable for a local session."""
 
     return secrets.token_urlsafe(byte_length)
+
+
+def _validate_token(token: str) -> str:
+    token = token.strip()
+    if not (_MIN_TOKEN_LENGTH <= len(token) <= _MAX_TOKEN_LENGTH):
+        raise ValueError(f"API token must be {_MIN_TOKEN_LENGTH}-{_MAX_TOKEN_LENGTH} characters")
+    if any(character.isspace() or ord(character) < 33 or character in ';,=\\"' for character in token):
+        raise ValueError("API token contains whitespace, control, or cookie delimiter characters")
+    return token
+
+
+def load_or_create_token(root: Path, supplied: Optional[str] = None) -> tuple[str, Path, str]:
+    """Load a configured token or atomically create an owner-readable token.
+
+    ``SENTINEL_API_TOKEN`` is intended for a secret manager.  Otherwise the
+    token is persisted under the private case root so a restart does not
+    invalidate an operator's session.  The token is never printed by the
+    server; local browsers bootstrap through the HttpOnly session cookie.
+    """
+
+    configured = supplied if supplied is not None else os.environ.get("SENTINEL_API_TOKEN")
+    if configured:
+        return _validate_token(configured), root / AUTH_TOKEN_FILENAME, "configured"
+
+    token_path = root / AUTH_TOKEN_FILENAME
+    if token_path.is_symlink():
+        raise ValueError("refusing symlinked API token")
+    if token_path.is_file():
+        return _validate_token(token_path.read_text(encoding="ascii")), token_path, "private-token-file"
+
+    token = new_token(48)
+    try:
+        with open_exclusive(token_path, PRIVATE_FILE_MODE) as stream:
+            stream.write((token + "\n").encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError:
+        if token_path.is_symlink():
+            raise ValueError("refusing symlinked API token")
+        token = token_path.read_text(encoding="ascii").strip()
+    harden_file(token_path, PRIVATE_FILE_MODE)
+    return _validate_token(token), token_path, "private-token-file"
 
 
 def token_matches(expected: str, supplied: str | None) -> bool:

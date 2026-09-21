@@ -65,8 +65,9 @@ operating system.
   records retain source ranges, derived hashes, decoder identity, and model
   hashes.
 - **Chain of custody** — SQLite audit events are hash-linked from a GENESIS
-  value. Acquisition, identification, recovery, and report generation are
-  recorded and the chain can be verified.
+  value and carry a keyed MAC. Acquisition, identification, recovery, and
+  report generation are recorded; the chain can be structurally and
+  cryptographically verified.
 - **Reports** — JSON, HTML, and a small dependency-free PDF containing the
   evidence inventory, hashes, physical/payload ranges, normalized timeline,
   analytics status, audit chain, and a jurisdiction-review checklist. The
@@ -87,10 +88,13 @@ python3 -m pip install -e .
 python3 -m forensic_tool --data-dir data serve --port 8000
 ```
 
-The command prints a high-entropy API token. Local browsers receive a
-SameSite/HttpOnly session cookie automatically; API clients must send
-`Authorization: Bearer <token>`. For a container or preview that is already
-protected by a trusted TLS proxy, explicitly opt in to a non-loopback bind:
+The command creates a high-entropy owner-readable token at
+`data/.sentinel-auth-token` (or uses `SENTINEL_API_TOKEN` supplied by a secret
+manager). It does not print the secret. Local browsers receive a
+SameSite/HttpOnly session cookie automatically; remote API clients must read
+the protected file and send `Authorization: Bearer <token>`. For a container
+or preview that is already protected by a trusted TLS proxy, explicitly opt in
+to a non-loopback bind:
 
 ```bash
 python3 -m forensic_tool --data-dir data serve --host 0.0.0.0 \

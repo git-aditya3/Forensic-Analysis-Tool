@@ -7,6 +7,7 @@ import json
 import math
 import mimetypes
 import os
+import shutil
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from . import __version__
 from .analysis.engine import AnalysisEngine
 from .exporter import ExportError, export_segment
 from .reporting import write_report
-from .security import new_token, token_matches
+from .security import contained_path, load_or_create_token, new_token, token_matches
 from .storage import EvidenceStore
 
 
@@ -52,10 +53,22 @@ class SentinelHandler(BaseHTTPRequestHandler):
         return self.server.sentinel_app  # type: ignore[attr-defined]
 
     @staticmethod
-    def _public_evidence(value: Dict[str, Any]) -> Dict[str, Any]:
-        """Do not disclose host filesystem paths through the HTTP API."""
+    def _redact_paths(value: Any) -> Any:
+        """Do not disclose host filesystem paths through browser JSON."""
 
-        return {key: item for key, item in value.items() if key != "absolute_path"}
+        if isinstance(value, dict):
+            return {
+                key: SentinelHandler._redact_paths(item)
+                for key, item in value.items()
+                if key not in {"path", "absolute_path"}
+            }
+        if isinstance(value, list):
+            return [SentinelHandler._redact_paths(item) for item in value]
+        return value
+
+    @staticmethod
+    def _public_evidence(value: Dict[str, Any]) -> Dict[str, Any]:
+        return SentinelHandler._redact_paths(value)
 
     def _cookies(self) -> Dict[str, str]:
         values: Dict[str, str] = {}
@@ -166,7 +179,7 @@ class SentinelHandler(BaseHTTPRequestHandler):
         return tolerance
 
     def _send_json(self, value: Any, status: int = 200, extra_headers: Optional[list[tuple[str, str]]] = None) -> None:
-        payload = json.dumps(value, indent=2, default=str).encode("utf-8")
+        payload = json.dumps(self._redact_paths(value), indent=2, default=str).encode("utf-8")
         self.send_response(status)
         self._send_security_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -194,6 +207,16 @@ class SentinelHandler(BaseHTTPRequestHandler):
     def _send_file(self, path: Path, content_type: str, disposition: Optional[str] = None, extra_headers: Optional[list[tuple[str, str]]] = None) -> None:
         if not path.is_file() or path.is_symlink():
             raise ApiError("Artifact not found", 404)
+        resolved: Optional[Path] = None
+        for root in (self.app.store.root, self.app.static_dir):
+            try:
+                resolved = contained_path(root, path)
+                break
+            except ValueError:
+                continue
+        if resolved is None:
+            raise ApiError("Artifact path is outside the protected store", 403)
+        path = resolved
         size = path.stat().st_size
         self.send_response(200)
         self._send_security_headers()
@@ -343,6 +366,10 @@ class SentinelHandler(BaseHTTPRequestHandler):
                 raise ApiError("Evidence upload is empty", 400)
             if length > self.app.max_upload_bytes:
                 raise ApiError(f"Upload exceeds configured limit ({self.app.max_upload_bytes:,} bytes)", 413)
+            free_bytes = shutil.disk_usage(self.app.store.root).free
+            reserve = 64 * 1024 * 1024
+            if length > max(0, free_bytes - reserve):
+                raise ApiError("Insufficient free space for a protected acquisition", 507)
             name = self.headers.get("X-Filename", "evidence.img")
             query = urllib.parse.parse_qs(parsed.query)
             source_kind = query.get("source_kind", [self.headers.get("X-Source-Kind", "disk-image")])[0]
@@ -434,7 +461,7 @@ class SentinelApp:
         if auth_token is not None and (not isinstance(auth_token, str) or len(auth_token) < 32):
             raise ValueError("auth_token must contain at least 32 characters")
         self.max_upload_bytes = max_upload_bytes
-        self.auth_token = auth_token or new_token()
+        self.auth_token, self.auth_token_path, self.auth_token_source = load_or_create_token(self.store.root, auth_token)
         self.csrf_token = new_token(24)
         self.request_timeout = 120
 
@@ -490,8 +517,8 @@ def serve(
     server.sentinel_app = app  # type: ignore[attr-defined]
     print(f"Sentinel workstation listening on http://{host}:{port}")
     print(f"Evidence store: {app.store.root}")
-    print(f"API token (keep private): {app.auth_token}")
-    print("API access is bearer-token protected; local browsers receive a SameSite session cookie.")
+    print(f"API token source: {app.auth_token_source} ({app.auth_token_path})")
+    print("API access is bearer-token protected; local browsers receive a SameSite session cookie. Read the token from the protected token file for remote API clients.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
