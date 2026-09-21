@@ -1,6 +1,8 @@
 const state = { cases: [], currentCase: null, currentEvidence: null, bundle: null };
 let caseDialogBusy = false;
 let uploadBusy = false;
+let databaseOffset = 0;
+const databasePageSize = 100;
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -144,7 +146,7 @@ function showView(view) {
   $$('.view').forEach((node) => node.classList.remove('active-view'));
   target.classList.add('active-view');
   $$('.nav-item').forEach((node) => node.classList.toggle('active', node.dataset.view === view));
-  const labels = { overview: 'Overview', acquisition: 'Acquire evidence', analysis: 'Analyze & recover', reports: 'Reports & custody' };
+  const labels = { overview: 'Overview', acquisition: 'Acquire evidence', analysis: 'Analyze & recover', reports: 'Reports & custody', database: 'Database explorer' };
   $('#crumb').textContent = labels[view] || 'Overview';
 }
 
@@ -299,6 +301,95 @@ function renderReports() {
   $('#report-summary').innerHTML = `<div class="summary-grid"><div class="summary-cell"><b>${evidence.length}</b><span>SOURCES</span></div><div class="summary-cell"><b>${ranges}</b><span>RECOVERED RANGES</span></div><div class="summary-cell"><b>${chain.event_count || 0}</b><span>AUDIT EVENTS</span></div></div>`;
   const events = state.bundle.audit || [];
   $('#audit-list').innerHTML = events.length ? events.map((event) => `<div class="audit-row"><div class="audit-id">#${event.id}</div><div class="audit-body"><strong>${esc(event.action.replaceAll('_', ' '))}</strong><small>${date(event.occurred_at)} · ${esc(event.actor)}</small><div class="audit-hash">${esc(event.event_hash)}</div></div></div>`).join('') : '<div class="empty-state compact"><span>No events.</span></div>';
+}
+
+function formatDatabaseValue(value) {
+  if (value == null) return '—';
+  if (typeof value === 'object') {
+    try { return JSON.stringify(value); } catch (_) { return '[unserializable]'; }
+  }
+  return String(value);
+}
+
+function updateDatabaseExportLinks() {
+  const caseId = $('#database-case-select')?.value || '';
+  const suffix = caseId ? `&case_id=${encodeURIComponent(caseId)}` : '';
+  const exportLink = $('#database-json-export');
+  if (exportLink) exportLink.href = `/api/database/export?limit=10000${suffix}`;
+}
+
+function renderDatabaseHealth(overview) {
+  const node = $('#database-health');
+  if (!node) return;
+  const tables = overview.tables || {};
+  const chainItems = overview.case_chains || [];
+  const chainValid = chainItems.every((item) => item.valid && item.authenticated);
+  const cards = Object.entries(tables).map(([name, count]) => `<div class="database-stat"><strong>${Number(count).toLocaleString()}</strong><span>${esc(name.replaceAll('_', ' '))}</span></div>`).join('');
+  const chainText = chainItems.length ? `${chainValid ? 'All case chains authenticated' : 'Review case chain status'} · ${chainItems.length} case${chainItems.length === 1 ? '' : 's'}` : 'No case chains yet';
+  node.innerHTML = `<div class="database-integrity ${overview.integrity_check === 'ok' && chainValid ? 'valid' : 'invalid'}"><i></i><div><strong>SQLite ${esc(overview.integrity_check || 'unknown')}</strong><small>${esc(chainText)} · audit key ${esc(overview.audit_key_source || 'unknown')}</small></div></div><div class="database-stat-grid">${cards}</div>`;
+}
+
+function populateDatabaseCases() {
+  const select = $('#database-case-select');
+  if (!select) return;
+  const selected = select.value;
+  select.innerHTML = '<option value="">All cases</option>' + state.cases.map((item) => `<option value="${esc(item.id)}">${esc(item.id)} · ${esc(item.title)}</option>`).join('');
+  if (state.cases.some((item) => item.id === selected)) select.value = selected;
+  updateDatabaseExportLinks();
+}
+
+function renderDatabaseRows(result) {
+  const wrap = $('#database-table-wrap');
+  if (!wrap) return;
+  $('#database-total').textContent = `${Number(result.total || 0).toLocaleString()} ROW${result.total === 1 ? '' : 'S'}`;
+  const previous = $('#database-prev');
+  const next = $('#database-next');
+  if (previous) previous.disabled = Number(result.offset || 0) <= 0;
+  if (next) next.disabled = Number(result.offset || 0) + (result.rows || []).length >= Number(result.total || 0);
+  const rows = result.rows || [];
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="empty-state compact"><span>No records match the current filter.</span></div>';
+    return;
+  }
+  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((key) => key !== 'findings_json' && key !== 'payload_json');
+  const head = columns.map((column) => `<th>${esc(column.replaceAll('_', ' '))}</th>`).join('');
+  const body = rows.map((row) => `<tr>${columns.map((column) => `<td title="${esc(formatDatabaseValue(row[column]))}">${esc(formatDatabaseValue(row[column]))}</td>`).join('')}</tr>`).join('');
+  wrap.innerHTML = `<div class="database-scroll"><table class="database-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div><div class="database-pagination">Showing ${rows.length.toLocaleString()} of ${Number(result.total || 0).toLocaleString()} rows · offset ${Number(result.offset || 0).toLocaleString()}</div>`;
+}
+
+async function loadDatabaseOverview() {
+  const overview = await api('/api/database/overview');
+  renderDatabaseHealth(overview);
+  populateDatabaseCases();
+}
+
+async function loadDatabaseRecords(reset = true) {
+  if (reset) databaseOffset = 0;
+  const table = $('#database-table-select')?.value || 'cases';
+  const caseId = $('#database-case-select')?.value || '';
+  const search = $('#database-search')?.value.trim() || '';
+  const query = new URLSearchParams({ table, limit: String(databasePageSize), offset: String(databaseOffset) });
+  if (caseId) query.set('case_id', caseId);
+  if (search) query.set('search', search);
+  const result = await api(`/api/database/records?${query.toString()}`);
+  renderDatabaseRows(result);
+}
+
+async function loadDatabaseExplorer() {
+  try {
+    await loadDatabaseOverview();
+    await loadDatabaseRecords();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function refreshDatabaseRecords(reset = true) {
+  try {
+    await loadDatabaseRecords(reset);
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function resetCaseDialog() {
@@ -516,7 +607,10 @@ async function generateReport() {
 }
 
 function wire() {
-  $$('.nav-item').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));
+  $$('.nav-item').forEach((button) => button.addEventListener('click', () => {
+    showView(button.dataset.view);
+    if (button.dataset.view === 'database') loadDatabaseExplorer();
+  }));
   $('#new-case').addEventListener('click', openCaseDialog);
   $('#case-form').addEventListener('submit', createCase);
   $('#cancel-case-dialog').addEventListener('click', closeCaseDialog);
@@ -556,6 +650,13 @@ function wire() {
   $('#identify-button').addEventListener('click', identify);
   $('#recover-button').addEventListener('click', recover);
   $('#generate-report').addEventListener('click', generateReport);
+  $('#refresh-database').addEventListener('click', loadDatabaseExplorer);
+  $('#load-database-records').addEventListener('click', () => refreshDatabaseRecords(true));
+  $('#database-case-select').addEventListener('change', () => { updateDatabaseExportLinks(); refreshDatabaseRecords(true); });
+  $('#database-table-select').addEventListener('change', () => refreshDatabaseRecords(true));
+  $('#database-search').addEventListener('keydown', (event) => { if (event.key === 'Enter') refreshDatabaseRecords(true); });
+  $('#database-prev').addEventListener('click', () => { databaseOffset = Math.max(0, databaseOffset - databasePageSize); refreshDatabaseRecords(false); });
+  $('#database-next').addEventListener('click', () => { databaseOffset += databasePageSize; refreshDatabaseRecords(false); });
   $$('input[name="mode"]').forEach((input) => input.addEventListener('change', () => $$('.mode-option').forEach((node) => node.classList.toggle('selected', node.querySelector('input').checked))));
 }
 

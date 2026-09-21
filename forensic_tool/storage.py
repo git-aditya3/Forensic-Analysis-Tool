@@ -150,6 +150,25 @@ def _row_dict(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
     return dict(row) if row is not None else None
 
 
+def _decode_json(value: Any, fallback: Any) -> Any:
+    try:
+        return json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return fallback
+
+
+def _redact_database_paths(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _redact_database_paths(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and (key == "path" or key.endswith("_path")))
+        }
+    if isinstance(value, list):
+        return [_redact_database_paths(item) for item in value]
+    return value
+
+
 class EvidenceStore:
     """Owns the case database and immutable evidence/artifact directories."""
 
@@ -289,6 +308,193 @@ class EvidenceStore:
                    GROUP BY c.id ORDER BY c.created_at DESC"""
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def database_overview(self) -> Dict[str, Any]:
+        """Return safe, read-only database health and table cardinalities."""
+
+        table_names = {
+            "cases": "cases",
+            "evidence": "evidence",
+            "identifications": "identifications",
+            "segments": "segments",
+            "analytics": "analytics_findings",
+            "audit": "audit_log",
+        }
+        counts: Dict[str, int] = {}
+        with self._connect() as connection:
+            for label, table in table_names.items():
+                counts[label] = int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            integrity = str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+            journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
+        case_chains = []
+        for case in self.list_cases():
+            chain = self.verify_chain(case["id"])
+            case_chains.append({"case_id": case["id"], **chain})
+        return {
+            "database": "sentinel.sqlite3",
+            "read_only": True,
+            "integrity_check": integrity,
+            "journal_mode": journal_mode,
+            "tables": counts,
+            "case_chains": case_chains,
+            "audit_key_source": self.audit_key_source,
+        }
+
+    def database_records(
+        self,
+        table: str,
+        *,
+        case_id: Optional[str] = None,
+        search: str = "",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Read an allow-listed table; arbitrary SQL is intentionally unavailable."""
+
+        if table not in {"cases", "evidence", "identifications", "segments", "analytics", "audit"}:
+            raise ValueError("unsupported database table")
+        try:
+            limit = min(max(int(limit), 1), 500)
+            offset = min(max(int(offset), 0), 1_000_000)
+        except (TypeError, ValueError) as error:
+            raise ValueError("limit and offset must be integers") from error
+        search = str(search or "").strip()[:200]
+        escaped_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+        definitions = {
+            "cases": {
+                "select": "c.*",
+                "source": "cases c",
+                "case_column": "c.id",
+                "search_columns": ("c.id", "c.title", "c.investigator", "c.notes", "c.status"),
+                "order": "c.created_at DESC",
+            },
+            "evidence": {
+                "select": "e.*",
+                "source": "evidence e",
+                "case_column": "e.case_id",
+                "search_columns": ("e.id", "e.original_name", "e.source", "e.source_kind", "e.acquisition_method", "e.sha256"),
+                "order": "e.acquired_at DESC",
+            },
+            "identifications": {
+                "select": "i.*",
+                "source": "identifications i JOIN evidence e ON e.id=i.evidence_id",
+                "case_column": "e.case_id",
+                "search_columns": ("i.id", "i.evidence_id", "i.primary_vendor", "i.hits_json", "i.device_json"),
+                "order": "i.created_at DESC",
+            },
+            "segments": {
+                "select": "s.*, e.case_id AS case_id",
+                "source": "segments s JOIN evidence e ON e.id=s.evidence_id",
+                "case_column": "e.case_id",
+                "search_columns": ("s.id", "s.evidence_id", "s.vendor", "s.source", "s.state", "s.codec", "s.recovery_mode", "s.notes"),
+                "order": "s.created_at DESC",
+            },
+            "analytics": {
+                "select": "a.*",
+                "source": "analytics_findings a",
+                "case_column": "a.case_id",
+                "search_columns": ("a.id", "a.evidence_id", "a.segment_id", "a.kind", "a.status", "a.model", "a.notes"),
+                "order": "a.completed_at DESC",
+            },
+            "audit": {
+                "select": "a.*",
+                "source": "audit_log a",
+                "case_column": "a.case_id",
+                "search_columns": ("CAST(a.id AS TEXT)", "a.action", "a.actor", "a.occurred_at", "a.payload_json"),
+                "order": "a.id ASC",
+            },
+        }[table]
+        where: List[str] = []
+        parameters: List[Any] = []
+        if case_id:
+            where.append(f"{definitions['case_column']}=?")
+            parameters.append(case_id)
+        if search:
+            where.append("(" + " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in definitions["search_columns"]) + ")")
+            parameters.extend([f"%{escaped_search}%"] * len(definitions["search_columns"]))
+        clause = f" WHERE {' AND '.join(where)}" if where else ""
+        with self._connect() as connection:
+            total = int(connection.execute(f"SELECT COUNT(*) FROM {definitions['source']}{clause}", parameters).fetchone()[0])
+            rows = connection.execute(
+                f"SELECT {definitions['select']} FROM {definitions['source']}{clause} ORDER BY {definitions['order']} LIMIT ? OFFSET ?",
+                [*parameters, limit, offset],
+            ).fetchall()
+        values: List[Dict[str, Any]] = []
+        for row in rows:
+            value = dict(row)
+            # Database browsing is a user-facing boundary; never return host
+            # storage locations even though the internal engine needs them.
+            value.pop("storage_path", None)
+            value.pop("artifact_path", None)
+            if table == "identifications":
+                value["hits"] = _redact_database_paths(_decode_json(value.pop("hits_json", "[]"), []))
+                value["device"] = _redact_database_paths(_decode_json(value.pop("device_json", "{}"), {}))
+            elif table == "analytics":
+                value["findings"] = _redact_database_paths(_decode_json(value.pop("findings_json", "{}"), {}))
+                value["findings_sha256"] = hashlib.sha256(json.dumps(value["findings"], sort_keys=True).encode("utf-8")).hexdigest()
+            elif table == "audit":
+                value["payload"] = _redact_database_paths(_decode_json(value.pop("payload_json", "{}"), {}))
+            values.append(value)
+        return {"table": table, "case_id": case_id, "search": search, "limit": limit, "offset": offset, "total": total, "rows": values}
+
+    def database_export(self, *, case_id: Optional[str] = None, limit: int = 10_000) -> Dict[str, Any]:
+        """Create a bounded JSON database export for authenticated users."""
+
+        try:
+            limit = min(max(int(limit), 1), 10_000)
+        except (TypeError, ValueError) as error:
+            raise ValueError("export limit must be an integer") from error
+        tables = {
+            table: self.database_records(table, case_id=case_id, limit=limit, offset=0)["rows"]
+            for table in ("cases", "evidence", "identifications", "segments", "analytics", "audit")
+        }
+        integrity = self.database_overview()
+        chains = integrity.get("case_chains", [])
+        integrity["case_chains"] = chains[:limit]
+        integrity["case_chains_truncated"] = len(chains) > limit
+        return {
+            "export_type": "sentinel-read-only-database-export",
+            "generated_at": utc_now(),
+            "case_id": case_id,
+            "bounded_rows_per_table": limit,
+            "tables": tables,
+            "database_integrity": integrity,
+        }
+
+    def database_snapshot(self) -> Path:
+        """Create an atomic, consistent SQLite snapshot without exposing live files."""
+
+        directory = ensure_private_dir(self.exports_dir / "database")
+        destination = directory / "sentinel-database-snapshot.sqlite3"
+        temporary = directory / f".{uuid.uuid4().hex}.sqlite3.tmp"
+        source = None
+        target = None
+        try:
+            with open_exclusive(temporary, PRIVATE_FILE_MODE):
+                pass
+            source = self._connect()
+            source.execute("PRAGMA query_only = ON")
+            target = sqlite3.connect(temporary)
+            source.backup(target)
+            target.commit()
+            target.close()
+            target = None
+            source.close()
+            source = None
+            harden_file(temporary, PRIVATE_FILE_MODE)
+            os.replace(temporary, destination)
+            harden_file(destination, PRIVATE_FILE_MODE)
+            return destination
+        finally:
+            if target is not None:
+                target.close()
+            if source is not None:
+                source.close()
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
     def get_case(self, case_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as connection:

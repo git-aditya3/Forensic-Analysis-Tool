@@ -60,7 +60,7 @@ class SentinelHandler(BaseHTTPRequestHandler):
             return {
                 key: SentinelHandler._redact_paths(item)
                 for key, item in value.items()
-                if key not in {"path", "absolute_path"}
+                if not (isinstance(key, str) and (key == "path" or key.endswith("_path")))
             }
         if isinstance(value, list):
             return [SentinelHandler._redact_paths(item) for item in value]
@@ -302,6 +302,28 @@ class SentinelHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "service": "sentinel", "version": __version__, "capabilities": self.app.engine.capabilities()})
         if parts == ["api", "capabilities"]:
             return self._send_json(self.app.engine.capabilities())
+        if parts == ["api", "database", "overview"]:
+            return self._send_json(self.app.store.database_overview())
+        if parts == ["api", "database", "records"]:
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            table = query.get("table", ["cases"])[0]
+            case_id = query.get("case_id", [None])[0] or None
+            search = query.get("search", [""])[0]
+            limit = query.get("limit", ["100"])[0]
+            offset = query.get("offset", ["0"])[0]
+            return self._send_json(self.app.store.database_records(table, case_id=case_id, search=search, limit=limit, offset=offset))
+        if parts == ["api", "database", "export"]:
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            case_id = query.get("case_id", [None])[0] or None
+            limit = query.get("limit", ["10000"])[0]
+            export = self.app.store.database_export(case_id=case_id, limit=limit)
+            return self._send_json(
+                export,
+                extra_headers=[("Content-Disposition", 'attachment; filename="sentinel-database-export.json"')],
+            )
+        if parts == ["api", "database", "snapshot"]:
+            snapshot = self.app.store.database_snapshot()
+            return self._send_file(snapshot, "application/vnd.sqlite3", f'attachment; filename="{snapshot.name}"')
         if parts == ["api", "cases"]:
             return self._send_json({"cases": self.app.store.list_cases()})
         if len(parts) == 3 and parts[:2] == ["api", "cases"]:

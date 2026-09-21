@@ -54,6 +54,10 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(context.exception.code, 401)
         self.assertEqual(context.exception.headers["X-Content-Type-Options"], "nosniff")
         self.assertIn("Bearer", context.exception.headers["WWW-Authenticate"])
+        database_request = urllib.request.Request(self.base + "/api/database/overview", method="GET")
+        with self.assertRaises(urllib.error.HTTPError) as context:
+            urllib.request.urlopen(database_request, timeout=10)
+        self.assertEqual(context.exception.code, 401)
 
         status, headers, _body = self.request("/", "GET")
         self.assertEqual(status, 200)
@@ -124,6 +128,47 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(bundle["chain"]["valid"])
         self.assertEqual(len(bundle["evidence"][0]["segments"]), 1)
+
+    def test_database_access_routes_are_authenticated_and_read_only(self):
+        status, _headers, body = self.request(
+            "/api/cases", "POST", json.dumps({"title": "Database API"}).encode(), {"Content-Type": "application/json"}
+        )
+        self.assertEqual(status, 201)
+        case_id = json.loads(body)["id"]
+        status, _headers, body = self.request(
+            f"/api/cases/{case_id}/evidence", "POST", b"database-visible-source", {"Content-Type": "application/octet-stream", "X-Filename": "visible.bin"}
+        )
+        self.assertEqual(status, 201)
+        status, _headers, body = self.request("/api/database/overview")
+        overview = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(overview["integrity_check"], "ok")
+        status, _headers, body = self.request(f"/api/database/records?table=cases&case_id={case_id}")
+        records = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(records["total"], 1)
+        self.assertEqual(records["rows"][0]["id"], case_id)
+        status, _headers, body = self.request(f"/api/database/records?table=evidence&case_id={case_id}")
+        evidence_rows = json.loads(body)["rows"]
+        self.assertEqual(status, 200)
+        self.assertNotIn("storage_path", evidence_rows[0])
+        self.assertNotIn("absolute_path", evidence_rows[0])
+        with self.assertRaises(urllib.error.HTTPError) as context:
+            self.request("/api/database/records?table=sqlite_master")
+        self.assertEqual(context.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as context:
+            self.request("/api/database/query?sql=DELETE%20FROM%20cases")
+        self.assertEqual(context.exception.code, 404)
+        status, headers, body = self.request(f"/api/database/export?case_id={case_id}&limit=10")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        exported = json.loads(body)
+        self.assertEqual(len(exported["tables"]["cases"]), 1)
+        self.assertNotIn("storage_path", exported["tables"]["evidence"][0])
+        status, headers, body = self.request("/api/database/snapshot")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/vnd.sqlite3")
+        self.assertGreater(len(body), 100)
 
     def test_expansion_endpoints_expose_integrity_timeline_and_analytics_status(self):
         status, _headers, body = self.request(

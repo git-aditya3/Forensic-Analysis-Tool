@@ -24,6 +24,7 @@
         <button class="nav-item" data-view="acquisition"><span class="nav-icon">⇩</span>Acquire evidence</button>
         <button class="nav-item" data-view="analysis"><span class="nav-icon">⌁</span>Analyze & recover</button>
         <button class="nav-item" data-view="reports"><span class="nav-icon">▤</span>Reports</button>
+        <button class="nav-item" data-view="database"><span class="nav-icon">▦</span>Database</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="safe-note"><span class="lock">⌑</span><div><strong>READ-ONLY MODE</strong><br><small>Source bytes are never mounted or modified.</small></div></div>
@@ -69,6 +70,15 @@
         <div class="page-heading"><div><div class="kicker">04 / DOCUMENTATION</div><h1>Reports & custody</h1><p>Generate a self-contained examination report with evidence fingerprints, recovered ranges, and the append-only audit chain.</p></div><div class="step-pill">STEP 04 <span>of 04</span></div></div>
         <div id="report-gate" class="notice warning"><span>!</span><div>Select a case to generate its report.</div></div>
         <div class="content-grid report-grid"><div class="panel report-preview"><div class="panel-head"><div><h2>Report package</h2><p id="report-case-label">No case selected</p></div><button class="primary-button" id="generate-report">Generate report</button></div><div class="report-hero"><div class="document-icon">▤</div><div><strong>Forensic examination report</strong><span>JSON · HTML · PDF</span></div><div class="report-chain" id="report-chain"><i></i> Awaiting case</div></div><div id="report-summary" class="report-summary"><div class="empty-state compact"><span>Generate a report after acquiring or analyzing evidence.</span></div></div><div id="report-links" class="report-links"></div></div><div class="panel custody-panel"><div class="panel-head"><div><h2>Chain of custody</h2><p>Cryptographically linked action history</p></div></div><div id="audit-list" class="audit-list"><div class="empty-state compact"><span>No case selected.</span></div></div></div></div>
+      </section>
+
+      <section id="view-database" class="view">
+        <div class="page-heading"><div><div class="kicker">05 / DATA ACCESS</div><h1>Database explorer</h1><p>Browse the case database through bounded, read-only views. No arbitrary SQL or mutation endpoint is exposed.</p></div><div class="step-pill">READ-ONLY <span>DATABASE</span></div></div>
+        <div class="notice database-notice"><span>✓</span><div>Authenticated users can inspect cases, evidence, identifications, recovered ranges, analytics, and custody events. The live SQLite database remains protected.</div></div>
+        <div class="content-grid database-grid">
+          <div class="panel database-health-panel"><div class="panel-head"><div><h2>Database health</h2><p>Integrity, table counts, and custody authentication</p></div><button class="secondary-button" id="refresh-database">Refresh</button></div><div id="database-health" class="database-health"><div class="empty-state compact"><span>Load the database overview.</span></div></div><div class="database-actions"><a class="tiny-link" id="database-json-export" href="/api/database/export?limit=10000">↓ JSON export</a><a class="tiny-link" id="database-snapshot-export" href="/api/database/snapshot">▣ SQLite snapshot</a></div></div>
+          <div class="panel database-browser-panel"><div class="panel-head"><div><h2>Records</h2><p>Search and page through allow-listed tables</p></div><span class="panel-count" id="database-total">0 ROWS</span></div><div class="database-controls"><label>Table<select id="database-table-select"><option value="cases">Cases</option><option value="evidence">Evidence</option><option value="identifications">Identifications</option><option value="segments">Recovered ranges</option><option value="analytics">Analytics</option><option value="audit">Audit log</option></select></label><label>Case filter<select id="database-case-select"><option value="">All cases</option></select></label><label class="database-search">Search<input id="database-search" type="search" maxlength="200" placeholder="IDs, names, vendors…"></label><button class="primary-button" id="load-database-records">Load</button><button class="secondary-button" id="database-prev" disabled>Previous</button><button class="secondary-button" id="database-next" disabled>Next</button></div><div id="database-table-wrap" class="database-table-wrap"><div class="empty-state compact"><span>Choose a table and load records.</span></div></div></div>
+        </div>
       </section>
     </main>
   </div>

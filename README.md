@@ -74,6 +74,12 @@ operating system.
   report never certifies legal admissibility.
 - **Browser workstation and CLI** — both use the same engine and storage
   layer. The web UI is served by Python's standard library HTTP server.
+- **Authenticated database explorer** — the browser includes a read-only data
+  console for cases, evidence, identifications, recovered ranges, analytics,
+  and custody events. Users can search, filter by case, paginate, inspect
+  database integrity, export a bounded JSON snapshot, or download a consistent
+  SQLite snapshot. There is no arbitrary SQL endpoint and no database mutation
+  route exposed over HTTP.
 
 ## Quick start
 
@@ -242,6 +248,10 @@ bearer token unless they use the local browser session cookie:
 | --- | --- | --- |
 | `GET` | `/api/health` | Engine health/version and optional capability status |
 | `GET` | `/api/capabilities` | Decoder/model availability without fabricating findings |
+| `GET` | `/api/database/overview` | Read-only database health, table counts, and custody status |
+| `GET` | `/api/database/records?table=...` | Bounded, allow-listed records with search/case filters |
+| `GET` | `/api/database/export` | Bounded JSON database export |
+| `GET` | `/api/database/snapshot` | Consistent authenticated SQLite snapshot download |
 | `GET/POST` | `/api/cases` | List or create cases |
 | `GET` | `/api/cases/{case_id}` | Case bundle, evidence, findings, audit |
 | `POST` | `/api/cases/{case_id}/evidence` | Stream raw bytes; pass `X-Filename`, optional source-kind/sector query metadata |
