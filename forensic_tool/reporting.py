@@ -14,6 +14,20 @@ from .security import atomic_write
 from .storage import EvidenceStore, utc_now
 
 
+def _redact_report_paths(value: Any) -> Any:
+    """Keep report artifacts portable and avoid disclosing host paths."""
+
+    if isinstance(value, dict):
+        return {
+            key: _redact_report_paths(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and (key == "path" or key.endswith("_path")))
+        }
+    if isinstance(value, list):
+        return [_redact_report_paths(item) for item in value]
+    return value
+
+
 def build_report(store: EvidenceStore, case_id: str) -> Dict[str, Any]:
     bundle = store.case_bundle(case_id)
     all_segments = [segment for item in bundle["evidence"] for segment in item.get("segments", [])]
@@ -62,7 +76,7 @@ def build_report(store: EvidenceStore, case_id: str) -> Dict[str, Any]:
         {"item": "Have an appropriately qualified reviewer assess clock assumptions, decoder limitations, and model outputs", "status": "review_required"},
         {"item": "Legal admissibility determination", "status": "not_determined_by_tool"},
     ]
-    return {
+    return _redact_report_paths({
         "report_type": "DVR/NVR forensic examination report",
         "generated_at": utc_now(),
         "tool": {"name": "Sentinel Forensic Analysis Tool", "version": __version__},
@@ -82,12 +96,12 @@ def build_report(store: EvidenceStore, case_id: str) -> Dict[str, Any]:
             "The original acquired bytes remain unchanged. Native exports are exact source ranges; demuxed payloads and optional remuxes are separately identified derived artifacts.",
             "Motion, object, and facial analytics are reported only when a compatible decoder/model is available; not_configured and unsupported statuses are preserved rather than replaced with fabricated findings.",
         ],
-    }
+    })
 
 
 def write_report(store: EvidenceStore, case_id: str) -> Dict[str, Any]:
     store.record_audit(case_id, "report_generated", {"formats": ["json", "html", "pdf"]})
-    report = build_report(store, case_id)
+    report = _redact_report_paths(build_report(store, case_id))
     json_path = store.report_path(case_id, ".json")
     html_path = store.report_path(case_id, ".html")
     pdf_path = store.report_path(case_id, ".pdf")

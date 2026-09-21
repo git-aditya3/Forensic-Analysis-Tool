@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
+import zipfile
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -169,6 +170,37 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/vnd.sqlite3")
         self.assertGreater(len(body), 100)
+
+    def test_case_verification_and_handoff_package_are_bounded_and_path_safe(self):
+        status, _headers, body = self.request(
+            "/api/cases", "POST", json.dumps({"title": "Handoff package"}).encode(), {"Content-Type": "application/json"}
+        )
+        case_id = json.loads(body)["id"]
+        status, _headers, body = self.request(
+            f"/api/cases/{case_id}/evidence", "POST", b"handoff-source", {"Content-Type": "application/octet-stream", "X-Filename": "handoff.img"}
+        )
+        self.assertEqual(status, 201)
+        status, _headers, body = self.request(f"/api/cases/{case_id}/verify", "POST", b"")
+        verification = json.loads(body)
+        self.assertTrue(verification["valid"])
+        self.assertTrue(verification["chain"]["valid"])
+        status, _headers, body = self.request(f"/api/cases/{case_id}/package", "POST", b"")
+        package = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertFalse(package["source_bytes_included"])
+        self.assertNotIn("path", package)
+        status, headers, body = self.request(f"/api/cases/{case_id}/package.zip")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            names = set(archive.namelist())
+            self.assertEqual(names, {"MANIFEST.json", "SHA256SUMS", "reports/forensic-report.json", "reports/forensic-report.html", "reports/forensic-report.pdf"})
+            manifest = json.loads(archive.read("MANIFEST.json"))
+            self.assertEqual(manifest["case"]["id"], case_id)
+            self.assertFalse(manifest["artifact_policy"]["source_bytes_included"])
+            report = archive.read("reports/forensic-report.json")
+            self.assertNotIn(b"storage_path", report)
+            self.assertNotIn(b"absolute_path", report)
 
     def test_expansion_endpoints_expose_integrity_timeline_and_analytics_status(self):
         status, _headers, body = self.request(

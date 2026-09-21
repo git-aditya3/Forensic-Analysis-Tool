@@ -11,6 +11,7 @@ from . import __version__
 from .analysis.engine import AnalysisEngine
 from .analysis.model_registry import provision_default_models
 from .exporter import ExportError, export_segment
+from .packaging import create_case_package
 from .reporting import write_report
 from .server import serve
 from .storage import EvidenceStore
@@ -78,8 +79,14 @@ def build_parser() -> argparse.ArgumentParser:
     correlate.add_argument("case_id")
     correlate.add_argument("--tolerance", type=float, default=2.0)
 
-    verify = commands.add_parser("verify", help="re-hash acquired evidence and append an integrity event")
+    verify = commands.add_parser("verify", help="re-hash one acquired evidence item and append an integrity event")
     verify.add_argument("evidence_id")
+
+    verify_case = commands.add_parser("verify-case", help="re-hash every source in a case and verify its custody chain")
+    verify_case.add_argument("case_id")
+
+    package = commands.add_parser("package", help="build a bounded report and hash manifest handoff ZIP")
+    package.add_argument("case_id")
 
     capabilities = commands.add_parser("capabilities", help="show optional decoder and model availability")
 
@@ -150,6 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             _print(AnalysisEngine(store).correlate_case(args.case_id, args.tolerance))
         elif args.command == "verify":
             _print(store.verify_evidence(args.evidence_id))
+        elif args.command == "verify-case":
+            _print(store.verify_case(args.case_id))
+        elif args.command == "package":
+            _print(create_case_package(store, args.case_id))
         elif args.command == "capabilities":
             _print(AnalysisEngine.capabilities())
         elif args.command == "models":

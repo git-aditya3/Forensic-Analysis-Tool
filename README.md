@@ -80,6 +80,11 @@ operating system.
   database integrity, export a bounded JSON snapshot, or download a consistent
   SQLite snapshot. There is no arbitrary SQL endpoint and no database mutation
   route exposed over HTTP.
+- **Case-level verification and handoff** — re-hash every acquired source in a
+  case, verify the custody chain, and build a path-safe ZIP containing the
+  reports, safe manifest, physical-range metadata, and SHA-256 checksums. The
+  handoff package never duplicates original evidence or derived media; those
+  remain in protected case storage and are explicitly marked as omitted.
 
 ## Quick start
 
@@ -115,7 +120,8 @@ Do not expose the plain HTTP listener directly to an untrusted network. Open
 3. Select the source under **Analyze & recover** and run identification.
 4. Choose normal, deleted, overwritten, fragmented, or unallocated-space recovery.
 5. Export exact native bytes or a parser-bounded media payload, synchronize the timeline, and run analytics.
-6. Verify source hashes and generate the report package.
+6. Verify all source hashes from the acquisition panel and generate the report package.
+7. Build the bounded handoff ZIP when a portable report/manifest package is required; original bytes remain in protected case storage.
 
 No source image is included in this repository. The tests use small in-memory
 byte fixtures; they are not claims of field validation against every recorder
@@ -155,6 +161,8 @@ python3 -m forensic_tool --data-dir data recover EVD-XXXXXXXXXXXX --mode deleted
 python3 -m forensic_tool --data-dir data timeline EVD-XXXXXXXXXXXX
 python3 -m forensic_tool --data-dir data correlate CASE-XXXXXXXXXX
 python3 -m forensic_tool --data-dir data verify EVD-XXXXXXXXXXXX
+python3 -m forensic_tool --data-dir data verify-case CASE-XXXXXXXXXX
+python3 -m forensic_tool --data-dir data package CASE-XXXXXXXXXX
 python3 -m forensic_tool --data-dir data export SEG-XXXXXXXXXXXX --format media
 python3 -m forensic_tool --data-dir data capabilities
 python3 -m forensic_tool --data-dir data models              # verify/provision NanoDet + YuNet
@@ -252,7 +260,10 @@ bearer token unless they use the local browser session cookie:
 | `GET` | `/api/database/records?table=...` | Bounded, allow-listed records with search/case filters |
 | `GET` | `/api/database/export` | Bounded JSON database export |
 | `GET` | `/api/database/snapshot` | Consistent authenticated SQLite snapshot download |
+| `GET` | `/api/cases/{case_id}/package.zip` | Download an existing bounded handoff package |
 | `GET/POST` | `/api/cases` | List or create cases |
+| `POST` | `/api/cases/{case_id}/verify` | Re-hash every source and verify the case custody chain |
+| `POST` | `/api/cases/{case_id}/package` | Build a report/manifest handoff ZIP without copying evidence bytes |
 | `GET` | `/api/cases/{case_id}` | Case bundle, evidence, findings, audit |
 | `POST` | `/api/cases/{case_id}/evidence` | Stream raw bytes; pass `X-Filename`, optional source-kind/sector query metadata |
 | `GET` | `/api/evidence/{evidence_id}` | Source metadata, identification, segments, analytics |
@@ -305,5 +316,6 @@ The tests cover cross-chunk signature detection, acquisition hashes, source
 metadata and migrations, vendor/model/firmware candidates, bounded DHAV
 payload parsing, deleted/overwritten/fragmented/unallocated recovery labels,
 exact native and demuxed export, timestamp correlation, explicit analytics
-availability states, report checklists, and tamper detection in the custody
-chain.
+availability states, report checklists, case-level hash verification, safe
+handoff package creation, database access controls, and tamper detection in
+the custody chain.

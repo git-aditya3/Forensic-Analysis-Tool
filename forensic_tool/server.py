@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 from . import __version__
 from .analysis.engine import AnalysisEngine
 from .exporter import ExportError, export_segment
+from .packaging import create_case_package, package_path
 from .reporting import write_report
 from .security import contained_path, load_or_create_token, new_token, token_matches
 from .storage import EvidenceStore
@@ -335,6 +336,12 @@ class SentinelHandler(BaseHTTPRequestHandler):
             return self._send_json(self.app.engine.timeline(parts[2], self._query_tolerance(parsed)))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "cases" and parts[3] == "timeline":
             return self._send_json(self.app.engine.correlate_case(parts[2], self._query_tolerance(parsed)))
+        if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "package.zip":
+            self.app.store.require_case(parts[2])
+            package = package_path(self.app.store, parts[2])
+            if not package.is_file() or package.is_symlink():
+                raise ApiError("Case package has not been generated", 404)
+            return self._send_file(package, "application/zip", f'attachment; filename="{package.name}"')
         if len(parts) == 4 and parts[:2] == ["api", "evidence"] and parts[3] == "integrity":
             return self._send_json(self.app.store.verify_evidence(parts[2]))
         if len(parts) == 4 and parts[:2] == ["api", "segments"] and parts[3] == "analytics":
@@ -426,6 +433,10 @@ class SentinelHandler(BaseHTTPRequestHandler):
             body = self._json_body()
             exported = export_segment(self.app.store, parts[2], body.get("format", "native"))
             return self._send_json(exported)
+        if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "verify":
+            return self._send_json(self.app.store.verify_case(parts[2]))
+        if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "package":
+            return self._send_json(create_case_package(self.app.store, parts[2]))
         if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "report":
             return self._send_json(write_report(self.app.store, parts[2]))
         raise ApiError("Route not found", 404)

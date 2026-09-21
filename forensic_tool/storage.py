@@ -666,6 +666,22 @@ class EvidenceStore:
             self.record_audit(evidence["case_id"], "evidence_integrity_verified", result)
         return result
 
+    def verify_case(self, case_id: str, *, record: bool = True) -> Dict[str, Any]:
+        """Re-hash every acquired source and return a case-level integrity summary."""
+
+        self.require_case(case_id)
+        evidence = self.list_evidence(case_id)
+        results = [self.verify_evidence(item["id"], record=record) for item in evidence]
+        chain = self.verify_chain(case_id)
+        return {
+            "case_id": case_id,
+            "verified_at": utc_now(),
+            "evidence_count": len(results),
+            "valid": bool(results) and all(item["valid"] for item in results),
+            "evidence": results,
+            "chain": chain,
+        }
+
     def require_intact_evidence(self, evidence_id: str) -> Dict[str, Any]:
         """Refuse interpretation of an acquired copy that changed after ingest."""
 

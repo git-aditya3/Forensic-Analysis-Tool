@@ -213,6 +213,8 @@ function renderAcquisition() {
   $('#evidence-case-hint').textContent = active ? `${state.currentCase.id} · ${state.currentCase.title}` : 'Select a case to view its source inventory.';
   const list = $('#evidence-list');
   const evidence = state.bundle?.evidence || [];
+  $('#verify-case').disabled = !active || !evidence.length;
+  $('#verify-evidence').disabled = !active || !state.currentEvidence;
 
   if (!evidence.length) {
     list.innerHTML = `<div class="empty-state compact"><span>${active ? 'No source acquired for this case.' : 'No source selected.'}</span></div>`;
@@ -280,9 +282,11 @@ function renderReports() {
   const active = !!state.currentCase;
   $('#report-gate').style.display = active ? 'none' : 'flex';
   $('#generate-report').disabled = !active;
+  $('#generate-case-package').disabled = !active;
   $('#report-case-label').textContent = active ? `${state.currentCase.id} · ${state.currentCase.title}` : 'No case selected';
   // Links are case-specific. Clear them whenever the selected case or bundle changes.
   $('#report-links').innerHTML = '';
+  $('#case-package-link').innerHTML = '';
   const chain = state.bundle?.chain;
   const chainNode = $('#report-chain');
 
@@ -569,6 +573,41 @@ async function verifySelected() {
   }
 }
 
+async function verifyCase() {
+  if (!state.currentCase) return;
+  const button = $('#verify-case');
+  button.disabled = true;
+  button.textContent = 'Verifying…';
+  try {
+    const result = await api(`/api/cases/${encodeURIComponent(currentCaseId())}/verify`, { method: 'POST' });
+    const chain = result.chain?.valid ? 'custody chain valid' : 'custody chain requires review';
+    toast(`${result.valid ? 'All source hashes verified' : 'Integrity mismatch detected'} · ${chain}`, !result.valid || !result.chain?.valid);
+    await refreshSelectedCase(state.currentEvidence?.id);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.textContent = 'Verify all hashes';
+    button.disabled = false;
+  }
+}
+
+async function generateCasePackage() {
+  if (!state.currentCase) return;
+  const button = $('#generate-case-package');
+  button.disabled = true;
+  button.textContent = 'Building…';
+  try {
+    const result = await api(`/api/cases/${encodeURIComponent(currentCaseId())}/package`, { method: 'POST' });
+    $('#case-package-link').innerHTML = `<a href="/api/cases/${encodeURIComponent(currentCaseId())}/package.zip">Download handoff ZIP ↓</a><small>${esc(result.filename || 'case package')} · ${bytes(result.size)}</small>`;
+    toast('Case handoff package built');
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.textContent = 'Build handoff ZIP';
+    button.disabled = false;
+  }
+}
+
 async function loadTimeline() {
   if (!currentCaseId()) return;
   const node = $('#timeline-summary');
@@ -626,6 +665,7 @@ function wire() {
   });
 
   $('#verify-evidence').addEventListener('click', verifySelected);
+  $('#verify-case').addEventListener('click', verifyCase);
   $('#load-timeline').addEventListener('click', loadTimeline);
   $('#file-input').addEventListener('change', (event) => {
     const file = event.target.files[0];
@@ -650,6 +690,7 @@ function wire() {
   $('#identify-button').addEventListener('click', identify);
   $('#recover-button').addEventListener('click', recover);
   $('#generate-report').addEventListener('click', generateReport);
+  $('#generate-case-package').addEventListener('click', generateCasePackage);
   $('#refresh-database').addEventListener('click', loadDatabaseExplorer);
   $('#load-database-records').addEventListener('click', () => refreshDatabaseRecords(true));
   $('#database-case-select').addEventListener('change', () => { updateDatabaseExportLinks(); refreshDatabaseRecords(true); });
